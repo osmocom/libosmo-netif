@@ -372,36 +372,6 @@ osmo_ipa_parse_msg_id_resp(struct msgb *msg, struct ipaccess_unit *unit_data)
 	return 0;
 }
 
-#define MSG_CB_IPA_INFO_OFFSET 0
-
-/* Check and remove headers (in case of p == IPAC_PROTO_OSMO, also the IPA extension header).
- * Returns a negative number on error, otherwise the number of octets removed.
- * Both msg->data and msg->l2h point to the user data after the (extended) IPA header if this function is successful. */
-static inline int ipa_check_pull_headers(struct msgb *msg)
-{
-	int ret;
-	size_t octets_removed = 0;
-	msg->l1h = msg->data;
-	struct ipa_head *ih = (struct ipa_head *)msg->data;
-	osmo_ipa_msgb_cb_proto(msg) = ih->proto;
-
-	if ((ret = osmo_ipa_process_msg(msg)) < 0) {
-		LOGP(DLINP, LOGL_ERROR, "Error processing IPA message\n");
-		return -EIO;
-	}
-	msgb_pull(msg, sizeof(struct ipa_head));
-	octets_removed += sizeof(struct ipa_head);
-	msg->l2h = msg->data;
-	if (ih->proto != IPAC_PROTO_OSMO)
-		return octets_removed;
-
-	osmo_ipa_msgb_cb_proto_ext(msg) = msg->data[0];
-	msgb_pull(msg, sizeof(struct ipa_head_ext));
-	octets_removed += sizeof(struct ipa_head_ext);
-	msg->l2h = msg->data;
-	return octets_removed;
-}
-
 /*! Segmentation callback used by libosmo-netif streaming backend
  *  See definition of `struct osmo_io_ops` for callback semantics
  *  \param[out] msg	Original `struct msgb` received via osmo_io
@@ -414,16 +384,17 @@ static inline int ipa_check_pull_headers(struct msgb *msg)
 int osmo_ipa_segmentation_cb(struct msgb *msg)
 {
 	const struct ipa_head *hh = (const struct ipa_head *) msg->data;
-	size_t payload_len, total_len;
-	size_t available = msgb_length(msg) + msgb_tailroom(msg);
-	int removed_octets = 0;
+	size_t available, payload_len, total_len;
 
 	if (msgb_length(msg) < sizeof(*hh)) {
 		/* Haven't even read the entire header */
 		return -EAGAIN;
 	}
+
+	available = msgb_length(msg) + msgb_tailroom(msg);
 	payload_len = osmo_ntohs(hh->len);
 	total_len = sizeof(*hh) + payload_len;
+
 	if (OSMO_UNLIKELY(available < total_len)) {
 		LOGP(DLINP, LOGL_ERROR, "Not enough space left in message buffer. "
 					"Have %zu octets, but need %zu\n",
@@ -435,13 +406,24 @@ int osmo_ipa_segmentation_cb(struct msgb *msg)
 	if (hh->proto == IPAC_PROTO_OSMO && payload_len < sizeof(struct ipa_head_ext))
 		return -EINVAL;
 
-	if (total_len <= msgb_length(msg)) {
-		removed_octets = ipa_check_pull_headers(msg);
-		if (removed_octets < 0) {
-			LOGP(DLINP, LOGL_ERROR, "Error pulling IPA headers\n");
-			return removed_octets;
-		}
+	/* Still missing some data to be received: */
+	if (total_len > msgb_length(msg))
+		return total_len;
+
+	/* We have at least an entire IPA frame: struct ipa_head + [(struct ipa_head_ext) + payload].
+	 * Remove headers (in case of p == IPAC_PROTO_OSMO, also the IPA extension header).
+	 * Both msg->data and msg->l2h will point to the user data after the (extended) IPA header
+	 */
+	msg->l1h = msg->data;
+	osmo_ipa_msgb_cb_proto(msg) = hh->proto;
+	msgb_pull(msg, sizeof(*hh));
+
+	if (hh->proto == IPAC_PROTO_OSMO) {
+		osmo_ipa_msgb_cb_proto_ext(msg) = msg->data[0];
+		msgb_pull(msg, sizeof(struct ipa_head_ext));
 	}
+	msg->l2h = msg->data;
+
 	return total_len;
 }
 
