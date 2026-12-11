@@ -409,6 +409,7 @@ static inline int ipa_check_pull_headers(struct msgb *msg)
  *			otherwise negative number on error. Constants:
  *			-EAGAIN,  if the header has not been read yet,
  *			-ENOBUFS, if the header declares a payload too large
+ *			-EINVAL, if the received header is considered invalid
  */
 int osmo_ipa_segmentation_cb(struct msgb *msg)
 {
@@ -429,6 +430,11 @@ int osmo_ipa_segmentation_cb(struct msgb *msg)
 					available, total_len);
 		return -ENOBUFS;
 	}
+
+	/* IPAC_PROTO_OSMO must contain at least the struct ipa_head_ext: */
+	if (hh->proto == IPAC_PROTO_OSMO && payload_len < sizeof(struct ipa_head_ext))
+		return -EINVAL;
+
 	if (total_len <= msgb_length(msg)) {
 		removed_octets = ipa_check_pull_headers(msg);
 		if (removed_octets < 0) {
