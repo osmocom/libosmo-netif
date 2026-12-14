@@ -740,19 +740,21 @@ int test_segm_ipa_stream_cli_srv_read_cb(struct osmo_stream_srv *conn, int res, 
 
 	ipa_msg_type = ((uint8_t *)h)[sizeof(struct ipa_head)];
 
-	reply = msgb_alloc_headroom(128, 0, "IPA reply");
-	if (reply == NULL) {
-		fprintf(stderr, "Cannot allocate message\n");
-		return -ENOMEM;
-	}
 	LOGSRV(conn, "Received message from stream (total len including stripped headers = %zu)\n",
 	       osmo_ntohs(h->len) + sizeof(*h));
 	if (5 < ipa_msg_type) {
 		fprintf(stderr, "Received unexpected IPAC message type %"PRIu8"\n", ipa_msg_type);
+		msgb_free(msg);
 		return -ENOMSG;
 	}
 	LOGSRV(conn, "\tType: %s\n", IPAC_MSG_TYPES[ipa_msg_type]);
 	if (ipa_msg_type == IPAC_MSGT_ID_GET) {
+		reply = msgb_alloc_headroom(128, 0, "IPA reply");
+		if (reply == NULL) {
+			fprintf(stderr, "Cannot allocate message\n");
+			msgb_free(msg);
+			return -ENOMEM;
+		}
 		LOGSRV(conn, "Got IPAC_MSGT_ID_GET from client\n");
 		LOGSRV(conn, "[(%u + 2/3) -srv] Appending: Second third of IPAC_MSGT_ID_GET\n",
 		       test_segm_ipa_stream_cli_srv_msglognum);
@@ -771,6 +773,7 @@ int test_segm_ipa_stream_cli_srv_read_cb(struct osmo_stream_srv *conn, int res, 
 		LOGSRV(conn, "\texpected=%s\n",
 		       osmo_hexdump(ipac_msg_idresp, sizeof(ipac_msg_idresp)));
 	}
+	msgb_free(msg);
 	printf("\n");
 	return 0;
 }
@@ -820,6 +823,13 @@ static int test_segm_ipa_stream_cli_cli_read_cb(struct osmo_stream_cli *osc, int
 	unsigned char *data;
 	struct msgb *m;
 	uint8_t *msgt = msg->data;
+
+	if (res <= 0) {
+		fprintf(stderr, "cannot receive message (res = %d)\n", res);
+		msgb_free(msg);
+		return -ENOMSG;
+	}
+
 	LOGCLI(osc, "[%u-cli] Received message from stream (len = %" PRIu16 ")\n",
 	       ++msgnum_cli, msgb_length(msg));
 	LOGCLI(osc, "\tmsg buff data: %s\n", osmo_hexdump(msg->data, msg->len));
@@ -833,6 +843,7 @@ static int test_segm_ipa_stream_cli_cli_read_cb(struct osmo_stream_cli *osc, int
 					     sizeof(struct ipa_head_ext), "IPA messages");
 		if (m == NULL) {
 			fprintf(stderr, "Cannot allocate message\n");
+			msgb_free(msg);
 			return -ENOMEM;
 		}
 		put_ipa_msg(data, m, ipac_msg_idreq_payload);
@@ -841,6 +852,7 @@ static int test_segm_ipa_stream_cli_cli_read_cb(struct osmo_stream_cli *osc, int
 	} else if (msgnum_cli == 7 && *msgt == IPAC_MSGT_PONG) {
 		test_segm_ipa_stream_cli_all_msgs_processed = true;
 	}
+	msgb_free(msg);
 	return 0;
 }
 
